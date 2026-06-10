@@ -34,21 +34,21 @@ poetry install
 ## Usage
 
 ```
-Usage: pylingual [OPTIONS] [FILES]...
+Usage: pylingual [OPTIONS] COMMAND [ARGS]...
 
-  End to end pipeline to decompile Python bytecode into source code.
+Commands:
+  decompile  End to end pipeline to decompile Python bytecode into source code.
+  batch      Decompile changed or newly added .pyc files under an input directory tracked by git.
+
+The original single-file invocation is still supported and is treated as:
+
+  pylingual decompile [OPTIONS] [FILES]...
+
+Batch usage:
+
+  pylingual batch [OPTIONS] INPUT_DIR OUTPUT_DIR
 
 Options:
-  -o, --out-dir PATH      The directory to export results to.
-  -c, --config-file PATH  Config file for model information.
-  -v, --version VERSION   Python version of the .pyc, default is auto
-                          detection.
-  -k, --top-k INT         Maximum number of additional segmentations to
-                          consider.
-  -q, --quiet             Suppress console output.
-  --trust-lnotab          Use the lnotab for segmentation instead of the
-                          segmentation model.
-  --init-pyenv            Install pyenv before decompiling.
   -h, --help              Show this message and exit.
 ```
 
