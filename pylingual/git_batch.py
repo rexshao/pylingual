@@ -50,17 +50,8 @@ def _terminate_executor(executor: ProcessPoolExecutor):
         process.join(timeout=1)
 
 
-def _iter_diff_paths(repo: Repo) -> Iterable[Path]:
+def _iter_pending_diff_paths(repo: Repo) -> Iterable[Path]:
     seen: set[Path] = set()
-
-    if repo.head.is_valid():
-        for diff in repo.index.diff("HEAD"):
-            for candidate in (diff.b_path, diff.a_path):
-                if candidate is not None:
-                    path = Path(candidate)
-                    if path not in seen:
-                        seen.add(path)
-                        yield path
 
     for diff in repo.index.diff(None):
         for candidate in (diff.b_path, diff.a_path):
@@ -77,7 +68,7 @@ def _iter_diff_paths(repo: Repo) -> Iterable[Path]:
             yield path
 
 
-def _collect_changed_pyc_files(input_dir: Path) -> list[Path]:
+def _resolve_repo(input_dir: Path) -> tuple[Repo, Path, Path]:
     repo = Repo(input_dir, search_parent_directories=True)
     repo_root = Path(repo.working_tree_dir).resolve()
     input_dir = input_dir.resolve()
@@ -87,8 +78,14 @@ def _collect_changed_pyc_files(input_dir: Path) -> list[Path]:
     except ValueError as exc:
         raise ValueError(f"Input directory {input_dir} is not inside git repository {repo_root}") from exc
 
+    return repo, repo_root, input_dir
+
+
+def _collect_changed_pyc_files(input_dir: Path) -> list[Path]:
+    repo, repo_root, input_dir = _resolve_repo(input_dir)
+
     changed_files: list[Path] = []
-    for relative_path in _iter_diff_paths(repo):
+    for relative_path in _iter_pending_diff_paths(repo):
         absolute_path = (repo_root / relative_path).resolve()
         if not absolute_path.is_file() or absolute_path.suffix != ".pyc":
             continue
@@ -99,6 +96,20 @@ def _collect_changed_pyc_files(input_dir: Path) -> list[Path]:
         changed_files.append(absolute_path)
 
     return sorted(set(changed_files))
+
+
+def _stage_decompile_success(repo: Repo, repo_root: Path, source_path: Path, output_path: Path):
+    paths_to_add: list[str] = []
+    for path in (source_path, output_path):
+        resolved_path = path.resolve()
+        try:
+            relative_path = resolved_path.relative_to(repo_root)
+        except ValueError:
+            continue
+        paths_to_add.append(relative_path.as_posix())
+
+    if paths_to_add:
+        repo.index.add(paths_to_add)
 
 
 def _decompile_changed_file(
@@ -144,13 +155,15 @@ def decompile_git_changes(
     """
     Decompile all changed or newly added .pyc files under a git-tracked input directory.
 
-    Files are discovered from both staged and unstaged diffs plus untracked files,
-    then written to output_dir while preserving their relative paths from input_dir.
-    Each output file uses a .py suffix.
+    Files are discovered from unstaged diffs plus untracked files, then written
+    to output_dir while preserving their relative paths from input_dir. After a
+    successful decompilation, the source .pyc and output .py are staged when
+    they are inside the repository so reruns skip files with no new changes.
     """
     input_path = Path(input_dir).resolve()
     output_path = Path(output_dir).resolve()
     config_path = Path(config_file).resolve() if config_file is not None else None
+    repo, repo_root, input_path = _resolve_repo(input_path)
 
     if not input_path.is_dir():
         raise NotADirectoryError(f"Input directory does not exist: {input_path}")
@@ -178,7 +191,13 @@ def decompile_git_changes(
     ]
 
     if worker_count == 1:
-        return [_decompile_changed_file(*task) for task in tasks]
+        results = []
+        for task in tasks:
+            result = _decompile_changed_file(*task)
+            if result.success:
+                _stage_decompile_success(repo, repo_root, result.source_path, result.output_path)
+            results.append(result)
+        return results
 
     ctx = multiprocessing.get_context("spawn")
     results: list[BatchDecompileResult] = []
@@ -186,7 +205,10 @@ def decompile_git_changes(
     try:
         futures = [executor.submit(_decompile_changed_file, *task) for task in tasks]
         for future in as_completed(futures):
-            results.append(future.result())
+            result = future.result()
+            if result.success:
+                _stage_decompile_success(repo, repo_root, result.source_path, result.output_path)
+            results.append(result)
     except KeyboardInterrupt:
         _terminate_executor(executor)
         raise
