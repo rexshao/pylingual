@@ -25,7 +25,8 @@ class BatchDecompileResult:
 def _terminate_executor(executor: ProcessPoolExecutor):
     processes = getattr(executor, "_processes", None)
     manager_thread = getattr(executor, "_executor_manager_thread", None)
-    active_processes = [process for process in (processes or {}).values() if process is not None]
+    active_processes = [process for process in (
+        processes or {}).values() if process is not None]
 
     executor.shutdown(wait=False, cancel_futures=True)
 
@@ -76,7 +77,8 @@ def _resolve_repo(input_dir: Path) -> tuple[Repo, Path, Path]:
     try:
         input_dir.relative_to(repo_root)
     except ValueError as exc:
-        raise ValueError(f"Input directory {input_dir} is not inside git repository {repo_root}") from exc
+        raise ValueError(
+            f"Input directory {input_dir} is not inside git repository {repo_root}") from exc
 
     return repo, repo_root, input_dir
 
@@ -119,19 +121,36 @@ def _decompile_changed_file(
     version: str | PythonVersion | None,
     top_k: int,
     trust_lnotab: bool,
+    pycdc: bool
 ) -> BatchDecompileResult:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        print('[decompile]',source_path)
-        result = decompile(
-            pyc=source_path,
-            save_to=output_path,
-            config_file=config_file,
-            version=version,
-            top_k=top_k,
-            trust_lnotab=trust_lnotab,
-        )
+        print('[decompile]', pycdc,source_path)
+        
+        if pycdc:
+            import subprocess
+            process = subprocess.Popen(['./pycdc', source_path, '-o', output_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            stdout, stderr = process.communicate()
+            if process.returncode != 0:
+                print(stdout)
+                return BatchDecompileResult(source_path=source_path, output_path=output_path, success=False, error=stderr)
+            return BatchDecompileResult(
+                source_path=source_path,
+                output_path=output_path,
+                success=True,
+                success_rate=1,
+            )
+        else:
+            result = decompile(
+                pyc=source_path,
+                save_to=output_path,
+                config_file=config_file,
+                version=version,
+                top_k=top_k,
+                trust_lnotab=trust_lnotab,
+            )
     except Exception as exc:
+        print(exc)
         return BatchDecompileResult(source_path=source_path, output_path=output_path, success=False, error=str(exc))
 
     return BatchDecompileResult(
@@ -151,6 +170,7 @@ def decompile_git_changes(
     version: str | PythonVersion | None = None,
     top_k: int = 10,
     trust_lnotab: bool = False,
+    pycdc: bool = False
 ) -> list[BatchDecompileResult]:
     """
     Decompile all changed or newly added .pyc files under a git-tracked input directory.
@@ -162,11 +182,13 @@ def decompile_git_changes(
     """
     input_path = Path(input_dir).resolve()
     output_path = Path(output_dir).resolve()
-    config_path = Path(config_file).resolve() if config_file is not None else None
+    config_path = Path(config_file).resolve(
+    ) if config_file is not None else None
     repo, repo_root, input_path = _resolve_repo(input_path)
 
     if not input_path.is_dir():
-        raise NotADirectoryError(f"Input directory does not exist: {input_path}")
+        raise NotADirectoryError(
+            f"Input directory does not exist: {input_path}")
 
     output_path.mkdir(parents=True, exist_ok=True)
 
@@ -181,11 +203,13 @@ def decompile_git_changes(
     tasks = [
         (
             source_path,
-            output_path / source_path.relative_to(input_path).with_suffix(".py"),
+            output_path /
+            source_path.relative_to(input_path).with_suffix(".py"),
             config_path,
             version,
             top_k,
             trust_lnotab,
+            pycdc,
         )
         for source_path in changed_files
     ]
@@ -195,7 +219,8 @@ def decompile_git_changes(
         for task in tasks:
             result = _decompile_changed_file(*task)
             if result.success:
-                _stage_decompile_success(repo, repo_root, result.source_path, result.output_path)
+                _stage_decompile_success(
+                    repo, repo_root, result.source_path, result.output_path)
             results.append(result)
         return results
 
@@ -203,11 +228,13 @@ def decompile_git_changes(
     results: list[BatchDecompileResult] = []
     executor = ProcessPoolExecutor(max_workers=worker_count, mp_context=ctx)
     try:
-        futures = [executor.submit(_decompile_changed_file, *task) for task in tasks]
+        futures = [executor.submit(_decompile_changed_file, *task)
+                   for task in tasks]
         for future in as_completed(futures):
             result = future.result()
             if result.success:
-                _stage_decompile_success(repo, repo_root, result.source_path, result.output_path)
+                _stage_decompile_success(
+                    repo, repo_root, result.source_path, result.output_path)
             results.append(result)
     except KeyboardInterrupt:
         _terminate_executor(executor)
